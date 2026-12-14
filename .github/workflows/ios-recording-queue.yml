@@ -1,0 +1,20 @@
+name: iOS recording queue
+on:
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'tests/ios/**'
+      - '.github/workflows/ios-recording-queue.yml'
+  workflow_dispatch: {}
+
+jobs:
+  recording-queue:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: bash tests/ios/recording-queue.sh

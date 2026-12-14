@@ -1072,19 +1072,12 @@ class NitroScreenRecorder: HybridNitroScreenRecorderSpec {
     let chunkEntry: [String: Any]
 
     if let targetId = chunkId {
-      // Find by ID
-      if let idx = chunks.firstIndex(where: { ($0["chunkId"] as? String) == targetId }) {
-        chunkIndex = idx
-        chunkEntry = chunks[idx]
-        print("📦 retrieveGlobalRecording: Found chunk by ID '\(targetId)' at index \(idx)")
-      } else {
-        print("⚠️ retrieveGlobalRecording: Chunk not found with ID '\(targetId)'")
-        print("   Available chunks: \(chunks.compactMap { $0["chunkId"] as? String })")
-        // Fallback to LIFO if ID not found
-        chunkIndex = chunks.count - 1
-        chunkEntry = chunks[chunkIndex]
-        print("📦 retrieveGlobalRecording: Falling back to LIFO (index \(chunkIndex))")
+      guard let idx = chunks.firstIndex(where: { ($0["chunkId"] as? String) == targetId }) else {
+        return nil
       }
+      chunkIndex = idx
+      chunkEntry = chunks[idx]
+      print("📦 retrieveGlobalRecording: Found chunk by ID '\(targetId)' at index \(idx)")
     } else {
       // LIFO fallback: get newest (last in array)
       chunkIndex = chunks.count - 1
