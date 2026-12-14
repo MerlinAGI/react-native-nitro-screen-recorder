@@ -450,10 +450,8 @@ class ScreenRecordingService : Service() {
    * MediaProjection token. However, you CAN swap the surface on an existing VirtualDisplay
    * using setSurface(). This allows seamless chunking:
    * 
-   * 1. Create a new MediaRecorder with a new output file
-   * 2. Swap the VirtualDisplay surface to the new recorder's surface
-   * 3. Start the new recorder, stop the old one (if any)
-   * 4. Discard the pre-chunk content (old file)
+   * Release disposable pre-roll before reserving the first chunk's encoder.
+   * Preserve an active chunk until the replacement surface is attached.
    * 
    * Can be called:
    * - After startGlobalRecording() to begin first chunk (discards pre-chunk content)
@@ -470,6 +468,7 @@ class ScreenRecordingService : Service() {
       Log.w(TAG, "⚠️ markChunkStart: No VirtualDisplay - call startGlobalRecording first")
       throw IllegalStateException("CHUNK_START_FAILED:no-virtual-display")
     }
+    discardPreRoll(display)
     val oldRecorder = mediaRecorder
     val oldFile = currentRecordingFile
     val oldSurface = display.surface
@@ -536,15 +535,7 @@ class ScreenRecordingService : Service() {
           e.addSuppressed(it)
           // An unconfirmed surface cannot remain advertised as active capture.
           runCatching { oldRecorder?.stop() }.onFailure { e.addSuppressed(it) }
-          cleanup()
-          runCatching { stopForeground(true) }.onFailure { e.addSuppressed(it) }
-          runCatching { stopSelf(this.startId) }.onFailure { e.addSuppressed(it) }
-          runCatching {
-            NitroScreenRecorder.notifyGlobalRecordingEvent(ScreenRecordingEvent(
-              type = RecordingEventType.GLOBAL,
-              reason = RecordingEventReason.ENDED
-            ))
-          }.onFailure { e.addSuppressed(it) }
+          endFailedChunkSession(e)
         }
       }
       if (didStartRecorder) {
@@ -575,6 +566,43 @@ class ScreenRecordingService : Service() {
       Log.d(TAG, "📍 No old recorder (starting fresh chunk after finalize)")
     }
     Log.d(TAG, "📍 Chunk started at $chunkStartedAt (seamless surface swap)")
+  }
+
+  private fun discardPreRoll(display: VirtualDisplay) {
+    if (isCapturing) return
+    val recorder = mediaRecorder ?: return
+    val file = currentRecordingFile
+    var stage = "detach-pre-roll"
+    try {
+      display.setSurface(null)
+      // A pre-roll with no frames can reject stop but still release its encoder.
+      runCatching { recorder.stop() }
+        .onFailure { Log.w(TAG, "Failed to stop disposable pre-roll", it) }
+      stage = "release-pre-roll"
+      recorder.release()
+    } catch (e: Exception) {
+      Log.e(TAG, "Error in markChunkStart at $stage", e)
+      endFailedChunkSession(e)
+      throw IllegalStateException("CHUNK_START_FAILED:$stage: $e", e)
+    } finally {
+      mediaRecorder = null
+      currentRecordingFile = null
+      isRecording = false
+      runCatching { file?.delete() }
+        .onFailure { Log.w(TAG, "Failed to delete disposable pre-roll", it) }
+    }
+  }
+
+  private fun endFailedChunkSession(cause: Exception) {
+    cleanup()
+    runCatching { stopForeground(true) }.onFailure { cause.addSuppressed(it) }
+    runCatching { stopSelf(startId) }.onFailure { cause.addSuppressed(it) }
+    runCatching {
+      NitroScreenRecorder.notifyGlobalRecordingEvent(ScreenRecordingEvent(
+        type = RecordingEventType.GLOBAL,
+        reason = RecordingEventReason.ENDED
+      ))
+    }.onFailure { cause.addSuppressed(it) }
   }
 
   /**

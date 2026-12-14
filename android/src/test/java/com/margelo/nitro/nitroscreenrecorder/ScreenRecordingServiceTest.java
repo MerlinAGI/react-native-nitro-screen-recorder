@@ -469,6 +469,70 @@ public class ScreenRecordingServiceTest {
     assertFalse(new File(RecorderShadow.recorders.get(0).getOutputPath()).exists());
   }
 
+  private File startDisposablePreRoll() {
+    ReflectionHelpers.setField(service, "mediaProjection", Shadow.newInstanceOf(MediaProjection.class));
+    service.markChunkStart();
+    ReflectionHelpers.setField(service, "isCapturing", false);
+    ReflectionHelpers.setField(service, "chunkStartedAt", 0.0);
+    return new File(RecorderShadow.recorders.get(0).getOutputPath());
+  }
+
+  @Test
+  public void firstAndNextChunksFinalizeOnADeviceWithOneEncoder() {
+    File preRoll = startDisposablePreRoll();
+    RecorderShadow originalRecorder = RecorderShadow.recorders.get(0);
+    RecorderShadow.onStart = () -> {
+      if (originalRecorder.getState() != ShadowMediaRecorder.STATE_RELEASED) {
+        throw new IllegalStateException("The only encoder is still in use");
+      }
+    };
+
+    service.markChunkStart();
+    File first = service.finalizeChunk();
+    service.markChunkStart();
+    File second = service.finalizeChunk();
+
+    assertFalse(preRoll.exists());
+    assertTrue(first.exists());
+    assertTrue(second.exists());
+    assertNotEquals(first, second);
+    assertTrue(service.hasActiveSession());
+    assertFalse(display.isReleased);
+  }
+
+  @Test
+  public void firstChunkCanRetryAfterDisposablePreRollIsGone() {
+    File preRoll = startDisposablePreRoll();
+    RecorderShadow.failureStage = "start";
+
+    IllegalStateException failure = assertThrows(IllegalStateException.class, service::markChunkStart);
+
+    assertSame(RecorderShadow.failure, failure.getCause());
+    assertFalse(preRoll.exists());
+    assertNull(display.surface);
+    assertFalse(service.isCurrentlyRecording());
+    assertFalse(service.isCapturingChunk());
+    assertTrue(service.hasActiveSession());
+
+    RecorderShadow.failureStage = null;
+    service.markChunkStart();
+    assertTrue(service.finalizeChunk().exists());
+  }
+
+  @Test
+  public void failedPreRollReleaseEndsTheSessionWithoutLeavingAnInvalidRecording() {
+    File preRoll = startDisposablePreRoll();
+    RecorderShadow.hasReleaseFailure = true;
+
+    assertThrows(IllegalStateException.class, service::markChunkStart);
+
+    assertFalse(preRoll.exists());
+    assertFalse(service.hasActiveSession());
+    assertFalse(service.isCurrentlyRecording());
+    assertTrue(display.isReleased);
+    assertNull(service.finalizeChunk());
+  }
+
   @Test
   public void consecutiveChunksKeepDistinctFilesEvenWithinTheSameSecond() {
     service.markChunkStart();
