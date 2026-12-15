@@ -183,6 +183,26 @@ Create `BroadcastExtension/BroadcastExtension.entitlements`:
 
 Then in your extension target's **Build Settings**, set **Code Signing Entitlements** to `BroadcastExtension/BroadcastExtension.entitlements`.
 
+### Optional iOS broadcast observer
+
+To observe a broadcast, compile a Swift file like this one into the broadcast extension target.
+
+```swift
+extension SampleHandler {
+  static func makeBroadcastObserver() -> BroadcastSampleObserver? {
+    MyBroadcastObserver()
+  }
+}
+```
+
+Implement `BroadcastSampleObserver` in that target. Each handler creates one observer. The default factory returns `nil`.
+
+- `markChunk` receives the chunk ID after the writer swap. A flush or unavailable writer passes `nil`.
+- `capture` receives video only during a marked chunk with an ID. Audio stays with the recorder.
+- Chunk and frame callbacks run on the writer queue. Return immediately and keep the sample buffer within the callback.
+- `finishChunk` runs before the recorder saves the chunk. It does not confirm a successful save.
+- Handle pause, resume, and broadcast termination separately. Make `finishBroadcast` safe to repeat when ReplayKit confirms a stop.
+
 ## Android Setup
 
 ### 1. Add Permissions to AndroidManifest.xml

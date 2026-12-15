@@ -6,12 +6,33 @@ import UserNotifications
 @_silgen_name("finishBroadcastGracefully")
 func finishBroadcastGracefully(_ handler: RPBroadcastSampleHandler)
 
+// Callbacks run inline. Return promptly and release the sample before capture returns.
+protocol BroadcastSampleObserver: AnyObject {
+  func beginBroadcast()
+  func markChunk(_ chunkId: String?)
+  func capture(_ sample: CMSampleBuffer, chunkId: String)
+  func finishChunk()
+  func pause()
+  func resume()
+  func finishBroadcast()
+}
+
+protocol BroadcastObserverProvider {
+  static func makeBroadcastObserver() -> BroadcastSampleObserver?
+}
+
+// An app can supply the factory in a Swift extension on SampleHandler.
+extension BroadcastObserverProvider {
+  static func makeBroadcastObserver() -> BroadcastSampleObserver? { nil }
+}
+
 /*
  Handles the main processing of the global broadcast.
  The app-group identifier is fetched from the extension's Info.plist
  ("BroadcastExtensionAppGroupIdentifier" key) so you don't have to hard-code it here.
  */
-final class SampleHandler: RPBroadcastSampleHandler {
+final class SampleHandler: RPBroadcastSampleHandler, BroadcastObserverProvider {
+  private let broadcastObserver = SampleHandler.makeBroadcastObserver()
 
   // MARK: – Properties
 
@@ -247,6 +268,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
   // MARK: – Broadcast lifecycle
   override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+    broadcastObserver?.beginBroadcast()
     startListeningForNotifications()
 
     // Mark broadcast as active
@@ -275,6 +297,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     guard let groupID = hostAppGroupIdentifier else {
       logError("broadcastStarted: Missing app group identifier")
+      broadcastObserver?.finishBroadcast()
       finishBroadcastWithError(
         NSError(
           domain: "SampleHandler",
@@ -310,6 +333,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
       logInfo("broadcastStarted: Writer started successfully, output=\(nodeURL.lastPathComponent)")
     } catch {
       logError("broadcastStarted: Failed to create/start writer: \(error.localizedDescription)")
+      broadcastObserver?.finishBroadcast()
       finishBroadcastWithError(error)
     }
   }
@@ -370,6 +394,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
       // Track and log video frames for debugging
       if sampleBufferType == .video {
+        if self.isCapturing, let chunkId = self.pendingChunkId {
+          self.broadcastObserver?.capture(sampleBuffer, chunkId: chunkId)
+        }
         self.totalVideoFrames += 1
         self.videoFramesThisWriter += 1
         self.frameCount += 1
@@ -406,6 +433,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
       } catch {
         self.logError("processSampleBuffer: Error - \(error.localizedDescription)")
+        self.broadcastObserver?.finishBroadcast()
         self.finishBroadcastWithError(error)
       }
     }
@@ -424,14 +452,17 @@ final class SampleHandler: RPBroadcastSampleHandler {
   }
 
   override func broadcastPaused() {
+    broadcastObserver?.pause()
     writer?.pause()
   }
 
   override func broadcastResumed() {
     writer?.resume()
+    broadcastObserver?.resume()
   }
 
   private func stopBroadcastGracefully() {
+    broadcastObserver?.finishBroadcast()
     finishBroadcastGracefully(self)
   }
 
@@ -519,6 +550,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
       
       // Verify writer was created successfully before sending ack
       let writerReady = self.writer != nil
+      self.broadcastObserver?.markChunk(writerReady ? self.pendingChunkId : nil)
       
       // WRITE ACK TOKEN - Main app polls for this to confirm processing
       if let groupID = hostAppGroupIdentifier,
@@ -567,6 +599,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
       // Mark capturing as done (will restart with next markChunkStart)
       self.isCapturing = false
+      self.broadcastObserver?.finishChunk()
       self.chunkStartedAt = 0
 
       // Helper to send notification (call before any early return)
@@ -911,6 +944,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
   }
 
   override func broadcastFinished() {
+    broadcastObserver?.finishBroadcast()
     logInfo("broadcastFinished: Broadcast ending...")
 
     guard let writer else {
